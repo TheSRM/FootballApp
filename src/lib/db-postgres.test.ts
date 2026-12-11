@@ -82,3 +82,81 @@ test("Postgres consulta pronósticos y fixtures con el mismo filtro de temporada
     query.mock.restore();
   }
 });
+
+test("Postgres joinGroup bloquea fichas con Google ante acceso anónimo o colisión 23505", async () => {
+  const existingRow = {
+    id: "m-1",
+    account_id: "a-1",
+    group_id: "c73a469b-46f5-4ec1-a3f0-111111111111",
+    name: "Sergio",
+    joined_at: new Date("2026-01-01T00:00:00Z"),
+    google_sub: "sub-owner",
+    email: "owner@example.com",
+    avatar: null,
+  };
+  let simulateRace = false;
+  let lookupCount = 0;
+
+  const query = mock.method(Pool.prototype, "query", (async (sql: string) => {
+    if (sql.includes("from groups where slug = $1")) {
+      return {
+        rows: [{
+          id: existingRow.group_id,
+          slug: "mi-porra",
+          name: "Mi Porra",
+          competition: "uefa.champions",
+          competitions: ["uefa.champions"],
+          owner_id: null,
+          created_at: new Date("2026-01-01T00:00:00Z"),
+        }],
+      };
+    }
+    return { rows: [] };
+  }) as never);
+
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "select version from schema_migrations") return { rows: MIGRATIONS.map(({ version }) => ({ version })) };
+      if (sql.includes("count(*)::int")) return { rows: [{ n: 1 }] };
+      if (sql.includes("insert into accounts default values")) return { rows: [{ id: "a-anon" }] };
+      if (sql.includes("insert into accounts (google_sub")) return { rows: [{ id: "a-other" }] };
+      if (sql.includes("m.group_id = $1 and m.account_id = $2")) return { rows: [] };
+      if (sql.includes("m.group_id = $1 and a.google_sub = $2")) return { rows: [] };
+      if (sql.includes("lower(m.name) = lower($2)")) {
+        lookupCount++;
+        if (simulateRace && lookupCount === 1) return { rows: [] };
+        return { rows: [existingRow] };
+      }
+      if (sql.includes("insert into memberships")) {
+        throw Object.assign(new Error("duplicate key"), { code: "23505" });
+      }
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+  const connection = mock.method(Pool.prototype, "connect", (async () => client) as never);
+
+  try {
+    const db = await import("./db-postgres");
+
+    const anonBlocked = await db.joinGroup("mi-porra", "Sergio", null);
+    assert.deepEqual(anonBlocked, { error: "Ese nombre está vinculado a una cuenta de Google. Entra con Google." });
+
+    simulateRace = true;
+    lookupCount = 0;
+    const raceAnon = await db.joinGroup("mi-porra", "Sergio", null);
+    assert.deepEqual(raceAnon, { error: "Ese nombre está vinculado a una cuenta de Google. Entra con Google." });
+
+    lookupCount = 0;
+    const raceOtherGoogle = await db.joinGroup("mi-porra", "Sergio", {
+      sub: "sub-other",
+      email: "other@example.com",
+      name: "Otro",
+      picture: null,
+    });
+    assert.deepEqual(raceOtherGoogle, { error: "Ese nombre está vinculado a otra cuenta de Google." });
+  } finally {
+    connection.mock.restore();
+    query.mock.restore();
+  }
+});

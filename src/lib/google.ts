@@ -33,6 +33,21 @@ export function isGoogleEnabled(): boolean {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
 
+/** Devuelve un mensaje de error si una ficha vinculada a Google no coincide con el visitante. */
+export function googleMismatchError(
+  existingGoogleSub: string | null | undefined,
+  identity?: GoogleIdentity | null,
+): string | null {
+  if (!existingGoogleSub) return null;
+  if (!identity) {
+    return "Ese nombre está vinculado a una cuenta de Google. Entra con Google.";
+  }
+  if (existingGoogleSub !== identity.sub) {
+    return "Ese nombre está vinculado a otra cuenta de Google.";
+  }
+  return null;
+}
+
 export function newState(): string {
   return randomBytes(16).toString("hex");
 }

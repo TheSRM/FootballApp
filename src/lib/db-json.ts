@@ -12,7 +12,7 @@ import type {
   Prediction,
   Session,
 } from "./types";
-import type { GoogleIdentity } from "./google";
+import { googleMismatchError, type GoogleIdentity } from "./google";
 import { fallbackDb } from "./fallback";
 import { makeSlug } from "./slugs";
 import { classifyLegacy, validateFixtures, type LegacySeason } from "./fixture-safety";
@@ -400,7 +400,7 @@ export async function joinGroup(
       }
     }
 
-    // Si el nombre ya existe, devolvemos esa ficha.
+    // Si el nombre ya existe, devolvemos esa ficha (protegida si ya tiene Google).
     const existing = db.memberships.find(
       (m) =>
         m.groupId === group.id &&
@@ -408,13 +408,12 @@ export async function joinGroup(
     );
     if (existing) {
       const owner = db.accounts.find((a) => a.id === existing.accountId);
-      if (identity && owner?.googleSub && owner.googleSub !== identity.sub) {
-        return { error: "Ese nombre está vinculado a otra cuenta de Google." };
-      }
+      const mismatch = googleMismatchError(owner?.googleSub, identity);
+      if (mismatch) return { error: mismatch };
       if (identity && !owner?.googleSub) {
         attachIdentity(db, existing.accountId, identity);
       }
-      await write(db);
+      if (identity) await write(db);
       return { group, player: toPlayer(db, existing) };
     }
 
