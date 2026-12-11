@@ -12,7 +12,7 @@ import type {
   Prediction,
   Stage,
 } from "./types";
-import type { GoogleIdentity } from "./google";
+import { googleMismatchError, type GoogleIdentity } from "./google";
 import { fallbackDb } from "./fallback";
 import { makeSlug } from "./slugs";
 import { MIGRATIONS } from "./migrations";
@@ -500,9 +500,10 @@ export async function joinGroup(
 
     if (byName.rows[0]) {
       const row = byName.rows[0];
-      if (identity && row.google_sub && row.google_sub !== identity.sub) {
+      const mismatch = googleMismatchError(row.google_sub, identity);
+      if (mismatch) {
         await client.query("rollback");
-        return { error: "Ese nombre está vinculado a otra cuenta de Google." };
+        return { error: mismatch };
       }
       if (identity && !row.google_sub) {
         await attachIdentity(client, row.account_id, identity);
@@ -527,15 +528,50 @@ export async function joinGroup(
     return { group, player };
   } catch (error) {
     await client.query("rollback");
-    // Dos personas entrando a la vez con el mismo nombre.
+    // Dos personas entrando a la vez con la misma cuenta o el mismo nombre.
     if (isUniqueViolation(error)) {
-      const rows = await query<PlayerRow>(
+      if (identity) {
+        const mine = await client.query<PlayerRow>(
+          `select ${PLAYER_COLUMNS} ${PLAYER_FROM}
+            where m.group_id = $1 and a.google_sub = $2
+            limit 1`,
+          [group.id, identity.sub],
+        );
+        if (mine.rows[0]) return { group, player: toPlayer(mine.rows[0]) };
+      }
+      const rows = await client.query<PlayerRow>(
         `select ${PLAYER_COLUMNS} ${PLAYER_FROM}
           where m.group_id = $1 and lower(m.name) = lower($2)
           limit 1`,
         [group.id, playerName],
       );
-      if (rows[0]) return { group, player: toPlayer(rows[0]) };
+      if (rows.rows[0]) {
+        const row = rows.rows[0];
+        const mismatch = googleMismatchError(row.google_sub, identity);
+        if (mismatch) return { error: mismatch };
+        if (identity && !row.google_sub) {
+          await client.query("begin");
+          try {
+            const locked = await client.query<{ google_sub: string | null }>(
+              "select google_sub from accounts where id = $1 for update",
+              [row.account_id],
+            );
+            const freshMismatch = googleMismatchError(locked.rows[0]?.google_sub, identity);
+            if (freshMismatch) {
+              await client.query("rollback");
+              return { error: freshMismatch };
+            }
+            await attachIdentity(client, row.account_id, identity);
+            const player = await selectPlayer(client, row.id);
+            await client.query("commit");
+            return { group, player: player ?? toPlayer(row) };
+          } catch (attachError) {
+            await client.query("rollback");
+            throw attachError;
+          }
+        }
+        return { group, player: toPlayer(row) };
+      }
     }
     throw error;
   } finally {

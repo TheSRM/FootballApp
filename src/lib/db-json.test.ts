@@ -57,3 +57,39 @@ test("las suscripciones y pronósticos concurrentes no se pisan en el mismo proc
     else process.env.PORRA_DB_PATH = previousPath;
   }
 });
+
+test("joinGroup protege las fichas vinculadas a Google frente a accesos anónimos o de otra cuenta", async () => {
+  const dbPath = path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), `porra-join-${randomUUID()}.json`);
+  const previousPath = process.env.PORRA_DB_PATH;
+  process.env.PORRA_DB_PATH = dbPath;
+  try {
+    const db = await import("./db-json");
+    const owner = { sub: "sub-owner", email: "owner@example.com", name: "Sergio", picture: null };
+    const other = { sub: "sub-other", email: "other@example.com", name: "Otro", picture: null };
+    const { group, player } = await db.createGroup("Mi Porra", "Sergio", owner);
+
+    const anonAttempt = await db.joinGroup(group.slug, "sergio", null);
+    assert.deepEqual(anonAttempt, { error: "Ese nombre está vinculado a una cuenta de Google. Entra con Google." });
+
+    const otherAttempt = await db.joinGroup(group.slug, "Sergio", other);
+    assert.deepEqual(otherAttempt, { error: "Ese nombre está vinculado a otra cuenta de Google." });
+
+    const ownerReturn = await db.joinGroup(group.slug, "Sergio", owner);
+    assert.ok("player" in ownerReturn);
+    assert.equal(ownerReturn.player.id, player.id);
+
+    const anonCreated = await db.joinGroup(group.slug, "Invitado", null);
+    assert.ok("player" in anonCreated);
+    const linked = await db.joinGroup(group.slug, "invitado", other);
+    assert.ok("player" in linked);
+    assert.equal(linked.player.id, anonCreated.player.id);
+    assert.equal(linked.player.googleSub, other.sub);
+
+    const postLinkAnon = await db.joinGroup(group.slug, "Invitado", null);
+    assert.deepEqual(postLinkAnon, { error: "Ese nombre está vinculado a una cuenta de Google. Entra con Google." });
+  } finally {
+    await fs.unlink(dbPath).catch(() => {});
+    if (previousPath === undefined) delete process.env.PORRA_DB_PATH;
+    else process.env.PORRA_DB_PATH = previousPath;
+  }
+});
