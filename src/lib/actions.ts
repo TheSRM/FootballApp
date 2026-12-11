@@ -2,7 +2,6 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { COMPETITIONS } from "./competitions";
 import {
   clearPendingIdentity,
   clearSession,
@@ -41,7 +40,7 @@ export async function createGroupAction(
   const playerName = cleanName(formData.get("playerName"), 20);
   // Competitions: from checkboxes or single select
   const competitions = formData.getAll("competition").map(String).filter(Boolean);
-  if (competitions.length === 0) competitions.push(...COMPETITIONS.map((competition) => competition.code));
+  if (competitions.length === 0) competitions.push("uefa.champions");
 
   if (groupName.length < 2) return { error: "Ponle un nombre al grupo (2 letras mínimo)." };
   if (playerName.length < 2) return { error: "¿Cómo te llamas? (2 letras mínimo)." };
